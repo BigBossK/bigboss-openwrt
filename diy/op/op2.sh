@@ -1,55 +1,113 @@
 #!/bin/bash
 #=================================================
-# DaoDao's script
-#=================================================             
+# OpenWrt 25.12 X86 Unraid 主路由定制脚本
+#=================================================
 
-####
-echo -e "\nmsgid \"Control\"" >> feeds/luci/modules/luci-base/po/zh_Hans/base.po
-echo -e "msgstr \"控制\"" >> feeds/luci/modules/luci-base/po/zh_Hans/base.po
+# 1. 安全补充汉化（先判重，避免 msgfmt 报 duplicate message）
+BASE_PO="feeds/luci/modules/luci-base/po/zh_Hans/base.po"
+if [ -f "$BASE_PO" ]; then
+    grep -q 'msgid "Control"' "$BASE_PO" || printf '\nmsgid "Control"\nmsgstr "控制"\n' >> "$BASE_PO"
+    grep -q 'msgid "NAS"' "$BASE_PO" || printf '\nmsgid "NAS"\nmsgstr "网络存储"\n' >> "$BASE_PO"
+    grep -q 'msgid "VPN"' "$BASE_PO" || printf '\nmsgid "VPN"\nmsgstr "魔法网络"\n' >> "$BASE_PO"
+fi
 
-echo -e "\nmsgid \"NAS\"" >> feeds/luci/modules/luci-base/po/zh_Hans/base.po
-echo -e "msgstr \"网络存储\"" >> feeds/luci/modules/luci-base/po/zh_Hans/base.po
+# 2. 精准拉取独立插件（Argon 主题、AdGuard Home 界面、关机插件）
+mkdir -p package/custom
+rm -rf feeds/luci/themes/luci-theme-argon package/feeds/luci/luci-theme-argon
+rm -rf feeds/luci/applications/luci-app-argon-config package/feeds/luci/luci-app-argon-config
 
-echo -e "\nmsgid \"VPN\"" >> feeds/luci/modules/luci-base/po/zh_Hans/base.po
-echo -e "msgstr \"魔法网络\"" >> feeds/luci/modules/luci-base/po/zh_Hans/base.po
+git clone --depth 1 -b master https://github.com/jerrykuku/luci-theme-argon.git package/custom/luci-theme-argon
+git clone --depth 1 -b master https://github.com/jerrykuku/luci-app-argon-config.git package/custom/luci-app-argon-config
+git clone --depth 1 -b master https://github.com/rufengsuixing/luci-app-adguardhome.git package/custom/luci-app-adguardhome
+git clone --depth 1 -b main https://github.com/esirplayground/luci-app-poweroff.git package/custom/luci-app-poweroff
 
-##配置IP
+# 3. 安全修复 istore / nas / nas_luci 中含 -rN 后缀的 PKG_VERSION（适配 OpenWrt 25.12 apk）
+for dir in feeds/istore feeds/nas feeds/nas_luci; do
+    [ -d "$dir" ] || continue
+    while IFS= read -r f; do
+        PKG_VER=$(grep "^PKG_VERSION:=" "$f" | head -1 | cut -d= -f2)
+        VER_MAIN=$(echo "$PKG_VER" | sed 's/-r[0-9]*$//')
+        VER_REL=$(echo "$PKG_VER" | sed -n 's/.*-r\([0-9]*\)$/\1/p')
+        [ -z "$VER_REL" ] && continue
+        echo "Fixing apk version in $f: $PKG_VER -> $VER_MAIN (release $VER_REL)"
+        sed -i "s|^PKG_VERSION:=${PKG_VER}$|PKG_VERSION:=${VER_MAIN}|" "$f"
+        if grep -q "^PKG_RELEASE:=" "$f"; then
+            sed -i "s|^PKG_RELEASE:=.*|PKG_RELEASE:=${VER_REL}|" "$f"
+        else
+            sed -i "/^PKG_VERSION:=${VER_MAIN}$/a PKG_RELEASE:=${VER_REL}" "$f"
+        fi
+    done < <(grep -rl "^PKG_VERSION:=.*-r[0-9]" "$dir" || true)
+done
+
+# 4. 配置主路由默认管理 IP 为 192.168.123.2，主机名为 X86Wrt（保留主路由 LAN DHCP/IPv6）
 sed -i 's/192.168.1.1/192.168.123.2/g' package/base-files/files/bin/config_generate
-
-# 设置 Argon 为首次启动时的默认主题
-mkdir -p files/etc/uci-defaults
-
-cat > files/etc/uci-defaults/99-set-argon <<'EOF'
-#!/bin/sh
-uci -q set luci.main.mediaurlbase='/luci-static/argon'
-uci -q commit luci
-exit 0
-EOF
-
-chmod +x files/etc/uci-defaults/99-set-argon
-
-##更改主机名
 sed -i "s/hostname='.*'/hostname='X86Wrt'/g" package/base-files/files/bin/config_generate
 
-## 批量修复 kenzo 源中版本号含 -rN 后缀的包（如 0.12.6-r1）
-for f in $(grep -rl "^PKG_VERSION:=.*-r[0-9]" feeds/kenzo/); do
-    PKG_VER=$(grep "^PKG_VERSION:=" "$f" | head -1 | cut -d= -f2)
-    VER_MAIN=$(echo "$PKG_VER" | sed 's/-r[0-9]*//')
-    VER_REL=$(echo "$PKG_VER" | grep -o 'r[0-9]*' | tr -d 'r')
-    echo "Fixing -rN version: $f (version: $PKG_VER)"
-    sed -i "s|^PKG_VERSION:=${PKG_VER}|PKG_VERSION:=${VER_MAIN}\nPKG_RELEASE:=${VER_REL}|" "$f"
-done
+# 5. 写入 2.5G 主路由内核网络性能调优（激活 BBR、扩容连接追踪表、优化缓冲区）
+mkdir -p files/etc/sysctl.d
+cat > files/etc/sysctl.d/99-router-perf.conf <<'EOF'
+net.core.default_qdisc=fq_codel
+net.ipv4.tcp_congestion_control=bbr
+net.ipv4.tcp_fastopen=3
+net.netfilter.nf_conntrack_max=131072
+net.core.rmem_max=16777216
+net.core.wmem_max=16777216
+EOF
 
-## 批量修复 kenzo 源中版本号含日期或其他连字符的包（如 5.8.0-20240106、1.2-1）
-for f in $(grep -rl "^PKG_VERSION:=.*-" feeds/kenzo/); do
-    PKG_VER=$(grep "^PKG_VERSION:=" "$f" | head -1 | cut -d= -f2)
-    if echo "$PKG_VER" | grep -q "-"; then
-        echo "Fixing version: $f (version: $PKG_VER)"
-        sed -i "s|^PKG_VERSION:=${PKG_VER}|PKG_REAL_VERSION:=${PKG_VER}\nPKG_VERSION:=\$(subst -,.,\$(PKG_REAL_VERSION))|" "$f"
-        sed -i 's|\$(PKG_VERSION)|\$(PKG_REAL_VERSION)|g' "$f"
-        sed -i 's|PKG_REAL_VERSION:=\$(subst -,.,\$(PKG_REAL_VERSION))|PKG_VERSION:=\$(subst -,.,\$(PKG_REAL_VERSION))|' "$f"
-        if ! grep -q "^PKG_BUILD_DIR" "$f"; then
-            sed -i '/^PKG_HASH/a PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_REAL_VERSION)' "$f"
-        fi
+# 6. 写入首次启动 uci-defaults（Argon 主题、时区、irqbalance、修复 AGH 路径与纯 nftables）
+mkdir -p files/etc/uci-defaults
+cat > files/etc/uci-defaults/99-custom-mainrouter <<'EOF'
+#!/bin/sh
+
+# 默认主题设为 Argon
+uci -q set luci.main.mediaurlbase='/luci-static/argon'
+uci -q commit luci
+
+# 时区设为 Asia/Shanghai
+uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q set system.@system[0].timezone='CST-8'
+uci -q commit system
+
+# 启用 irqbalance 均衡多核网卡中断（适配 Unraid 多核 vCPU + 直通 Intel I226-V）
+if [ -f /etc/config/irqbalance ]; then
+    uci -q set irqbalance.irqbalance.enabled='1'
+    uci -q commit irqbalance
+fi
+
+# 自动对齐官方 adguardhome 二进制路径，并将 workdir 迁至 /etc/AdGuardHome 避免同名冲突；
+# 同时保持 redirect='none'，避免在纯 firewall4 (nftables) 环境下调用旧版 iptables 重定向
+if [ -f /etc/config/AdGuardHome ]; then
+    mkdir -p /etc/AdGuardHome
+    if [ -x /usr/bin/AdGuardHome ]; then
+        uci -q set AdGuardHome.AdGuardHome.binpath='/usr/bin/AdGuardHome'
+    elif [ -x /usr/bin/adguardhome ]; then
+        uci -q set AdGuardHome.AdGuardHome.binpath='/usr/bin/adguardhome'
     fi
-done
+    uci -q set AdGuardHome.AdGuardHome.workdir='/etc/AdGuardHome'
+    uci -q set AdGuardHome.AdGuardHome.redirect='none'
+    uci -q commit AdGuardHome
+fi
+
+exit 0
+EOF
+chmod +x files/etc/uci-defaults/99-custom-mainrouter
+
+# 7. 预置 OpenClash Meta (mihomo) 内核与 GeoIP/GeoSite 规则库
+mkdir -p files/etc/openclash/core
+MIHOMO_URL=$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+    | grep -oE 'https://[^"]+mihomo-linux-amd64-compatible-v[0-9.]+\.gz' | head -1)
+if [ -n "$MIHOMO_URL" ]; then
+    echo "Pre-downloading OpenClash Meta core: $MIHOMO_URL"
+    if curl -fsSL "$MIHOMO_URL" | gunzip > files/etc/openclash/core/clash_meta; then
+        chmod +x files/etc/openclash/core/clash_meta
+    else
+        rm -f files/etc/openclash/core/clash_meta
+    fi
+fi
+
+curl -fsSL -o files/etc/openclash/Country.mmdb \
+    https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb || true
+curl -fsSL -o files/etc/openclash/GeoIP.dat \
+    https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat || true
+curl -fsSL -o files/etc/openclash/GeoSite.dat \
+    https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat || true

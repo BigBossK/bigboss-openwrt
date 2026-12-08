@@ -1,27 +1,20 @@
-## AE86Wrt 🎉🎉🎉
+## BigBoss-OpenWrt (X86_64 Unraid 主路由)
 
-```
-固件管理ip：192.168.123.1  
-用户名：root
-密码： 无密码(或password)
+基于官方 [OpenWrt 25.12](https://github.com/openwrt/openwrt/tree/openwrt-25.12) 构建的 X86_64 主路由固件，针对 **Unraid KVM 虚拟机 + 直通 Intel I226-V 网卡** 深度优化。
+
+```text
+分区规格：64 MB 内核分区 + 1024 MB RootFS（SquashFS + UEFI/OVMF）
 ```
 
-#### 固件下载
+### 固件下载
 
-* 认准自己设备型号，本项目Releases即可 **[下载](https://github.com/BigBossK/openwrt/releases)** 对应固件。
+* 在本项目 Releases 页面 **[下载最新固件](https://github.com/BigBossK/bigboss-openwrt/releases)**（`squashfs-combined-efi.img.gz`，附带 `.sha256` 校验文件）。
 
-* 基于[Lede](https://github.com/coolsnowwolf/lede)源码，支持：
-```
-X86_64（efi固件）
-Rockchip（R2S/R2C、R3S、R4S、R5S/R5C、R6S/R6C、H28K/H29K、H66K/H68K/H69K、电犀牛R66S/R68S、M5、R76S等）
-小米IPQ807x（AX3600、AX9000、红米AX6）、红米AX6S、斐讯K3 
-```
-* 其中X86-R24.10基于[openwrt-24.10](https://github.com/openwrt/openwrt/tree/openwrt-24.10)源码，体验最新OpenWrt；
-* 基于[hanwckf-mt798x](https://github.com/hanwckf/immortalwrt-mt798x)源码的MT798x系列，闭源无线驱动，信号稳定；[相关uboot](https://github.com/hanwckf/bl-mt798x/releases)；
-```
-360-T7、小米AX3000T-MTK、H3C-NX30Pro、小米WR30U、红米AX6000、Netcore-N60等
-```
-* 固件附带常规实用插件，因设备硬件配置、性能、是否带USB等不一样，所带插件有些微差异。
+### 预装插件与核心特性
+
+* **核心必装（11 款）**：OpenClash（预置 Meta/mihomo 内核与 GeoIP/GeoSite 规则）、AdGuard Home（内置核心并自动对齐路径）、SmartDNS、ttyd、frpc、nlbwmon、WOL、FileManager、Argon 主题、iStore、QuickStart。
+* **进阶神器**：Lucky（DDNS + STUN 穿透 + 反向代理 + 自动 HTTPS，替代传统 DDNS）、WireGuard（内核级异地回家 VPN）、SQM（CAKE 防缓冲膨胀流控）、Watchcat（断网自动重拨守护）、Collectd 图表监控（`luci-app-statistics`）、PowerOff 及 `ethtool-full`/`tcpdump`/`mtr`/`dig`/`iperf3`/`htop`。
+* **纯 `nftables` 架构**：彻底剔除旧版 `iptables` 兼容包与冲突源，采用纯 `firewall4` + `dnsmasq-full`（`nftset`）+ `miniupnpd-nftables`。
+* **Unraid 与 2.5G 网卡优化**：内置 Intel I226-V（`kmod-igc`）等主流有线驱动、`qemu-ga`（支持宿主机优雅关机与 IP 上报）、`irqbalance`（多核中断均衡），并默认开启 BBR 与 131072 连接追踪表调优。
 
 ![png](./preview.png)
-

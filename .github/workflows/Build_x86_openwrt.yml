@@ -1,7 +1,12 @@
 name: Build_x86_openwrt
+
 on:
   repository_dispatch:
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -10,7 +15,6 @@ jobs:
     strategy:
       matrix:
         config:
-
           - name: "openwrt"
             repo_url: "https://github.com/openwrt/openwrt"
             repo_branch: "openwrt-25.12"
@@ -34,16 +38,43 @@ jobs:
       run: |
         sudo timedatectl set-timezone "Asia/Shanghai"
         sudo apt-get update -y
-        sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp libnsl-dev nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools libpython3-dev qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev libfuse-dev python3-setuptools g++ file clang nano genisoimage
+        sudo apt-get install -y \
+          ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+          bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar file flex g++ \
+          gawk gcc-multilib g++-multilib genisoimage gettext git gperf haveged help2man \
+          intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev \
+          libltdl-dev libmpc-dev libmpfr-dev libncursesw5-dev libnsl-dev libpython3-dev \
+          libreadline-dev libssl-dev libtool lrzsz msmtp nano ninja-build p7zip p7zip-full \
+          patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync \
+          scons squashfs-tools subversion swig texinfo uglifyjs unzip upx-ucl vim wget \
+          xmlto xxd zlib1g-dev
         sudo apt-get clean
-        git config --global user.name 'GitHub Actions' && git config --global user.email 'noreply@github.com'
+        git config --global user.name 'GitHub Actions'
+        git config --global user.email 'noreply@github.com'
 
     - name: Clone source
       run: |
-        git clone --depth 1 ${{ matrix.config.repo_url }} -b ${{ matrix.config.repo_branch}} openwrt
+        git clone --depth 1 ${{ matrix.config.repo_url }} -b ${{ matrix.config.repo_branch }} openwrt
         cd openwrt
+        echo "OPENWRT_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
         cp -f ../diy/${{ matrix.config.diy_script }}/${{ matrix.config.diy_script }}1.sh ./
         chmod +x ./${{ matrix.config.diy_script }}1.sh && ./${{ matrix.config.diy_script }}1.sh
+
+    - name: Cache dl directory
+      uses: actions/cache@main
+      with:
+        path: openwrt/dl
+        key: ${{ runner.os }}-dl-${{ matrix.config.file_name }}-${{ hashFiles(matrix.config.config_file) }}
+        restore-keys: |
+          ${{ runner.os }}-dl-${{ matrix.config.file_name }}-
+
+    - name: Cache ccache
+      uses: actions/cache@main
+      with:
+        path: openwrt/.ccache
+        key: ${{ runner.os }}-ccache-${{ matrix.config.file_name }}-${{ hashFiles(matrix.config.config_file) }}
+        restore-keys: |
+          ${{ runner.os }}-ccache-${{ matrix.config.file_name }}-
 
     - name: Update & Install feeds
       working-directory: ./openwrt
@@ -53,56 +84,72 @@ jobs:
         cp -f ../diy/${{ matrix.config.diy_script }}/${{ matrix.config.diy_script }}2.sh ./
         chmod +x ./${{ matrix.config.diy_script }}2.sh && ./${{ matrix.config.diy_script }}2.sh
 
-        sed -i "s/DISTRIB_DESCRIPTION='*.*'/DISTRIB_DESCRIPTION='OpenWrt-X86-R25.12-$(date +%Y%m%d)'/g" package/base-files/files/etc/openwrt_release
-        sed -i "s/OPENWRT_RELEASE=\"*.*\"/OPENWRT_RELEASE=\"OpenWrt-X86-R25.12-$(date +%Y%m%d) By Nixuanliu\"/g" package/base-files/files/usr/lib/os-release
+        BUILD_DATE="$(date +%Y%m%d)"
+        sed -i "s|DISTRIB_DESCRIPTION='[^']*'|DISTRIB_DESCRIPTION='OpenWrt-X86-R25.12-${BUILD_DATE}'|g" package/base-files/files/etc/openwrt_release
+        sed -i "s|OPENWRT_RELEASE=\"[^\"]*\"|OPENWRT_RELEASE=\"OpenWrt-X86-R25.12-${BUILD_DATE} By BigBossK\"|g" package/base-files/files/usr/lib/os-release
 
     - name: Configuration Customization
       run: |
-        [ -e "${{ matrix.config.config_file }}" ] && mv "${{ matrix.config.config_file }}" openwrt/.config
+        [ -e "${{ matrix.config.config_file }}" ] && cp -f "${{ matrix.config.config_file }}" openwrt/.config
         cd openwrt && make defconfig
 
     - name: Download package
       working-directory: ./openwrt
       run: |
         make download -j$(nproc)
-        find dl -size -1024c -exec ls -l {} \;
-        find dl -size -1024c -exec rm -f {} \;
+        CORRUPT=$(find dl -size -1024c)
+        if [ -n "$CORRUPT" ]; then
+          echo "Removing corrupted downloads and retrying:"
+          echo "$CORRUPT"
+          find dl -size -1024c -delete
+          make download -j1
+        fi
 
     - name: Build firmware
       working-directory: ./openwrt
-      run: make -j$(nproc) V=s
+      run: |
+        ccache -M 5G || true
+        make -j$(nproc) || make -j1 V=s
 
     - name: Package artifacts
       run: |
+        set -e
         mkdir -p ./X86_Out/
         cp ./openwrt/.config ./X86_Out/${{ matrix.config.file_name }}.config
-        
-        getmd5() {
-          md5sum=`md5sum $1`
-          md5=`echo ${md5sum% *}`
-          md5=`echo ${md5:0:10}`
-        }
-        
-        rom=openwrt/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img.gz
-        getmd5 $rom
-        cp -a $rom ./X86_Out/OpenWrt-${{ matrix.config.name }}-$(date +%Y%m%d)_${md5}.img.gz
 
-        rom=openwrt/bin/targets/x86/64/openwrt-x86-64-generic-rootfs.tar.gz
-        ## rom=openwrt/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-rootfs.img.gz
-        getmd5 $rom
-        cp -a $rom ./X86_Out/OpenWrt-${{ matrix.config.name }}-rootfs-$(date +%Y%m%d)_${md5}.tar.gz
+        BUILD_DATE="$(date +%Y%m%d)"
+        rom="openwrt/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img.gz"
+        if [ ! -f "$rom" ]; then
+          echo "Firmware image not found: $rom"
+          ls -la openwrt/bin/targets/x86/64/
+          exit 1
+        fi
+
+        md5=$(md5sum "$rom" | awk '{print substr($1,1,10)}')
+        out_name="OpenWrt-${{ matrix.config.name }}-${BUILD_DATE}_${md5}.img.gz"
+        cp -a "$rom" "./X86_Out/${out_name}"
+        (cd ./X86_Out && sha256sum "${out_name}" > "${out_name}.sha256")
+        SHA256=$(awk '{print $1}' "./X86_Out/${out_name}.sha256")
+
+        cat > ./X86_Out/release_notes.md <<EOF
+        ### BigBoss-OpenWrt X86_64 主路由固件 (${BUILD_DATE})
+
+        - **源码分支**：\`openwrt-25.12\` (\`${OPENWRT_COMMIT}\`)
+        - **固件文件**：\`${out_name}\`
+        - **SHA256**：\`${SHA256}\`
+        - **默认管理 IP**：\`192.168.123.2\`（用户名 \`root\`，无密码，主路由模式默认开启 LAN DHCP/IPv6）
+        - **分区规格**：内核 64 MB + RootFS 1024 MB（SquashFS + UEFI/OVMF）
+        - **架构特性**：纯 \`firewall4\` (\`nftables\`)、内置 Intel I226-V (\`kmod-igc\`)、\`qemu-ga\`、\`irqbalance\`、BBR
+        EOF
 
     - name: Upload Firmware
       uses: actions/upload-artifact@main
       with:
         name: ${{ matrix.config.name }}-Firmware
-        path: X86_Out/OpenWrt-*.img.gz
-
-    - name: Upload Rootfs
-      uses: actions/upload-artifact@main
-      with:
-        name: ${{ matrix.config.name }}-ROOTFS
-        path: X86_Out/OpenWrt-*.tar.gz
+        path: |
+          X86_Out/OpenWrt-*.img.gz
+          X86_Out/OpenWrt-*.sha256
+          X86_Out/release_notes.md
 
     - name: Upload Config
       uses: actions/upload-artifact@main
@@ -110,38 +157,32 @@ jobs:
         name: ${{ matrix.config.name }}-config
         path: X86_Out/*.config
 
-    - name: Upload Packages
-      uses: actions/upload-artifact@main
-      with:
-        name: ${{ matrix.config.name }}-Packages
-        path: openwrt/bin/packages/**
-
   create_release:
     name: Create Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-    - name: Download all artifacts
+    - name: Download firmware artifact
       uses: actions/download-artifact@main
       with:
-        path: downloaded_artifacts
-
-    - name: Prepare release assets
-      run: |
-        mkdir -p release_assets
-        find downloaded_artifacts -name "*.img.gz" -exec cp {} release_assets \;
+        name: openwrt-Firmware
+        path: release_assets
 
     - name: Generate release info
       id: release_info
       run: |
-        echo "release_tag=$(date +%Y%m%d%H%M%S)" >> $GITHUB_OUTPUT
-        echo "release_name=OpenWrt-软路由(X86_64)-$(date +%Y%m%d)" >> $GITHUB_OUTPUT
+        echo "release_tag=$(date +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+        echo "release_name=OpenWrt-软路由(X86_64)-$(date +%Y%m%d)" >> "$GITHUB_OUTPUT"
 
     - name: Create release
       uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ steps.release_info.outputs.release_tag }}
         name: ${{ steps.release_info.outputs.release_name }}
+        body_path: release_assets/release_notes.md
         files: |
           release_assets/*.img.gz
+          release_assets/*.sha256
         token: ${{ secrets.GITHUB_TOKEN }}
