@@ -1,56 +1,82 @@
 name: Build_Ax6_imm
-run-name: Release - ${{ inputs.model || 'RedMi-AX6_plus_imm'}}
 
-on: 
+on:
   repository_dispatch:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "构建模式 (all=主路由+旁路由, main=仅主路由, bypass=仅旁路由/AP)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - main
+          - bypass
 
-env:
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
+    name: Build AX6-${{ matrix.variant.mode }}
+    runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+        variant: ${{ fromJSON(inputs.mode == 'main' && '[{"mode":"main","label":"主路由","config_file":"./configs/AX6_imm_main.config"}]' || inputs.mode == 'bypass' && '[{"mode":"bypass","label":"旁路由-AP","config_file":"./configs/AX6_imm_bypass.config"}]' || '[{"mode":"main","label":"主路由","config_file":"./configs/AX6_imm_main.config"},{"mode":"bypass","label":"旁路由-AP","config_file":"./configs/AX6_imm_bypass.config"}]') }}
 
     steps:
-      - name: 检出
-        uses: actions/checkout@v5
+      - name: Checkout
+        uses: actions/checkout@main
 
-      - name: 可用磁盘空间
+      - name: Free disk space
         uses: sbwml/actions@free-disk
+        with:
+          build-mount-path: ${{ github.workspace }}
 
-      - name: 构建系统设置
+      - name: Initialization environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
+          sudo timedatectl set-timezone "Asia/Shanghai"
           sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
-          sudo -E apt -yqq install dos2unix
-          sudo -E apt -yqq install libfuse-dev
-          sudo -E apt -yqq autoremove --purge
-          sudo -E apt -yqq autoclean
-          sudo -E apt -yqq clean
-          sudo -E systemctl daemon-reload
+          sudo -E apt-get -yqq install dos2unix libfuse-dev ccache
+          sudo -E apt-get -yqq autoremove --purge
+          sudo -E apt-get -yqq clean
+          git config --global user.name 'GitHub Actions'
+          git config --global user.email 'noreply@github.com'
 
-
-      - name: 设置构建日期和时区
-        run: |
-          sudo -E timedatectl set-timezone "Asia/Shanghai"
-          export BUILD_DATE=$(date +"%y.%m.%d_%H.%M.%S")
-          echo "BUILD_DATE=$BUILD_DATE" >> $GITHUB_ENV
-          export BUILD_SRC=$(awk -F"=" '/REPO_URL/ {print $NF}' "./compilecfg/${{ inputs.model || 'RedMi-AX6_plus_imm'}}.ini")
-          echo "BUILD_SRC=$BUILD_SRC" >> $GITHUB_ENV
-
-      - name: 克隆固件代码
+      - name: Clone source
         env:
           REPO_URL: https://github.com/VIKINGYFY/immortalwrt.git
           REPO_BRANCH: main
           BUILD_DIR: imm-nss
         run: |
-          git clone --depth 1 $REPO_URL -b $REPO_BRANCH $BUILD_DIR
-          cd $BUILD_DIR
+          git clone --depth 1 "$REPO_URL" -b "$REPO_BRANCH" "$BUILD_DIR"
+          cd "$BUILD_DIR"
+          echo "IMM_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           cp -f ../diy/imm/imm1.sh ./
           chmod +x ./imm1.sh && ./imm1.sh
+
+      - name: Cache dl directory
+        uses: actions/cache@main
+        with:
+          path: imm-nss/dl
+          key: ${{ runner.os }}-ax6-dl-${{ matrix.variant.mode }}-${{ hashFiles(matrix.variant.config_file) }}
+          restore-keys: |
+            ${{ runner.os }}-ax6-dl-${{ matrix.variant.mode }}-
+            ${{ runner.os }}-ax6-dl-
+
+      - name: Cache ccache
+        uses: actions/cache@main
+        with:
+          path: imm-nss/.ccache
+          key: ${{ runner.os }}-ax6-ccache-${{ matrix.variant.mode }}-${{ hashFiles(matrix.variant.config_file) }}
+          restore-keys: |
+            ${{ runner.os }}-ax6-ccache-${{ matrix.variant.mode }}-
+            ${{ runner.os }}-ax6-ccache-
 
       - name: Update & Install feeds
         working-directory: ./imm-nss
@@ -58,90 +84,140 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           cp -f ../diy/imm/imm2.sh ./
-          chmod +x ./imm2.sh && ./imm2.sh
+          chmod +x ./imm2.sh && ./imm2.sh "${{ matrix.variant.mode }}"
+
+          BUILD_DATE="$(date +%Y%m%d)"
+          sed -i "s|DISTRIB_DESCRIPTION='[^']*'|DISTRIB_DESCRIPTION='Redmi-AX6-${{ matrix.variant.mode }}-${BUILD_DATE}'|g" package/base-files/files/etc/openwrt_release
+          sed -i "s|OPENWRT_RELEASE=\"[^\"]*\"|OPENWRT_RELEASE=\"Redmi-AX6-${{ matrix.variant.mode }}-${BUILD_DATE} By BigBossK\"|g" package/base-files/files/usr/lib/os-release
 
       - name: Configuration Customization
         run: |
-          [ -e "./configs/AX6_imm.config" ] && mv "./configs/AX6_imm.config" imm-nss/.config
-          cd imm-nss && make defconfig
+          set -e
+          cp -f "${{ matrix.variant.config_file }}" imm-nss/.config
+          cd imm-nss
+          rm -rf tmp
+          make defconfig
+
+          echo "=== Verifying required AX6 (${{ matrix.variant.mode }}) options ==="
+          REQUIRED="CONFIG_LUCI_LANG_zh_Hans=y CONFIG_PACKAGE_luci-i18n-base-zh-cn=y CONFIG_PACKAGE_luci-theme-argon=y"
+          if [ "${{ matrix.variant.mode }}" = "main" ]; then
+            REQUIRED="$REQUIRED CONFIG_PACKAGE_luci-app-store=y CONFIG_PACKAGE_luci-app-quickstart=y CONFIG_PACKAGE_quickstart=y CONFIG_PACKAGE_luci-app-lucky=y"
+          fi
+          for pkg in $REQUIRED; do
+            if ! grep -q "^${pkg}$" .config; then
+              echo "ERROR: Required option missing after defconfig: ${pkg}"
+              find logs/package/custom -name "dump.txt" -exec head -n 50 {} + 2>/dev/null || true
+              exit 1
+            fi
+          done
+          echo "All required AX6 options verified!"
 
       - name: Download package
         working-directory: ./imm-nss
         run: |
           make download -j$(nproc)
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
+          CORRUPT=$(find dl -size -1024c)
+          if [ -n "$CORRUPT" ]; then
+            echo "Removing corrupted downloads and retrying:"
+            echo "$CORRUPT"
+            find dl -size -1024c -delete
+            make download -j1
+          fi
 
       - name: Build firmware
         working-directory: ./imm-nss
         run: |
-          make -j$(nproc) V=s
+          ccache -M 5G || true
+          make -j$(nproc) || make -j1 V=s
 
       - name: Assemble Artifact
-        id: assemble_artifact
         run: |
-          rm -rf ./AX6_Out
-          mkdir -p ./AX6_Out/
-          cp -a ./imm-nss/.config ./AX6_Out/AX6_imm.config
-          
-          getmd5() {
-            md5sum=`md5sum $1`
-            md5=`echo ${md5sum% *}`
-            md5=`echo ${md5:0:10}`
-          }
-          
-          rom=imm-nss/bin/targets/qualcommax/ipq807x/immortalwrt-qualcommax-ipq807x-redmi_ax6-stock-squashfs-sysupgrade.bin
-          getmd5 $rom
-          cp -a $rom ./AX6_Out/Redmi-AX6-immortalwrt-sysupgrade-$(date +%Y%m%d)_${md5}.bin
-          
-          rom=imm-nss/bin/targets/qualcommax/ipq807x/immortalwrt-qualcommax-ipq807x-redmi_ax6-stock-squashfs-factory.ubi
-          getmd5 $rom
-          cp -a $rom ./AX6_Out/Redmi-AX6-immortalwrt-factory-$(date +%Y%m%d)_${md5}.ubi
+          set -e
+          OUT_DIR="./AX6_Out_${{ matrix.variant.mode }}"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          cp -a ./imm-nss/.config "${OUT_DIR}/AX6_imm_${{ matrix.variant.mode }}.config"
+
+          BUILD_DATE="$(date +%Y%m%d)"
+          TARGET_DIR="imm-nss/bin/targets/qualcommax/ipq807x"
+          MODE="${{ matrix.variant.mode }}"
+
+          for layout in redmi_ax6-stock redmi_ax6; do
+            for kind in squashfs-sysupgrade.bin squashfs-factory.ubi; do
+              rom="${TARGET_DIR}/immortalwrt-qualcommax-ipq807x-${layout}-${kind}"
+              if [ -f "$rom" ]; then
+                md5=$(md5sum "$rom" | awk '{print substr($1,1,10)}')
+                ext="${kind##*.}"
+                stage="${kind#squashfs-}"
+                stage="${stage%.*}"
+                out_name="Redmi-AX6-${MODE}-${layout#redmi_ax6}-${stage}-${BUILD_DATE}_${md5}.${ext}"
+                out_name="${out_name/--/-}"
+                cp -a "$rom" "${OUT_DIR}/${out_name}"
+              fi
+            done
+          done
+
+          (cd "$OUT_DIR" && sha256sum Redmi-AX6-* > "AX6-${MODE}-${BUILD_DATE}.sha256")
 
       - name: Upload Firmwares
         uses: actions/upload-artifact@main
         with:
-          name: AX6-Firmware
-          path: AX6_Out/Redmi-AX6*
+          name: AX6-Firmware-${{ matrix.variant.mode }}
+          path: |
+            AX6_Out_${{ matrix.variant.mode }}/Redmi-AX6-*
+            AX6_Out_${{ matrix.variant.mode }}/*.sha256
 
-      - name: Upload config
+      - name: Upload Config
         uses: actions/upload-artifact@main
         with:
-          name: AX6-config
-          path: AX6_Out/AX6_imm.config
-
-      - name: Upload Packages
-        uses: actions/upload-artifact@main
-        with:
-          name: AX6-Packages
-          path: imm-nss/bin/packages
+          name: AX6-Config-${{ matrix.variant.mode }}
+          path: AX6_Out_${{ matrix.variant.mode }}/*.config
 
   create_release:
     name: Create Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - name: Download firmware artifacts
+        uses: actions/download-artifact@main
         with:
-          path: downloaded_artifacts
-
-      - name: Prepare release assets
-        run: |
-          mkdir -p release_assets
-          find downloaded_artifacts \( -name "*.bin" -o -name "*.ubi" \) -exec cp {} release_assets \;
+          pattern: AX6-Firmware-*
+          merge-multiple: true
+          path: release_assets
 
       - name: Generate release info
         id: release_info
         run: |
-          echo "release_tag=$(date +%Y%m%d%H%M%S)" >> $GITHUB_OUTPUT
-          echo "release_name=immortalwrt-红米AX6-$(date +%Y%m%d)" >> $GITHUB_OUTPUT
+          BUILD_DATE="$(date +%Y%m%d)"
+          echo "release_tag=ax6-$(date +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+          echo "release_name=ImmortalWrt-红米AX6(主路由+旁路由)-${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          cat > release_notes.md <<EOF
+          ### ImmortalWrt 红米 AX6 (IPQ807x + NSS) 固件 (${BUILD_DATE})
+
+          #### 源码与架构信息
+          - **固件源码**：[VIKINGYFY/immortalwrt (\`main\`)](https://github.com/VIKINGYFY/immortalwrt/tree/main)
+          - **硬件平台**：高通 IPQ807x + NSS 硬件加速 + Wi-Fi 6 (\`wpad-openssl\`，支持 802.11r/k/v 漫游) + \`irqbalance\`
+          - **底层特性**：纯 \`firewall4\` (\`nftables\`) 架构、默认全简体中文界面与 Argon 主题
+          - **分区说明**：文件名含 \`-stock-\` 为原厂分区固件，不含 \`-stock-\` 为扩容大分区固件；均附带 \`.sha256\` 校验文件
+
+          #### 预装插件清单
+          - **主路由版 (\`main\`)**：
+            - **网络与穿透**：PPPoE / IPv6、UPnP (\`miniupnpd-nftables\`)、Lucky（DDNS / STUN / 反代 / 自动证书）、WireGuard、frpc
+            - **流控与守护**：SQM（CAKE 智能流控）、Watchcat（断网自动重拨）、定时重启 (\`autoreboot\`)
+            - **管理与工具**：iStore、QuickStart、Argon 主题及配置、FileManager、ttyd、nlbwmon、WOL、PowerOff、\`htop\`、\`ethtool\`、\`openssh-sftp-server\`
+          - **旁路由 / 无线 AP 版 (\`bypass\`)**：
+            - 极致轻量定位，保留满血 NSS Wi-Fi 6 与 802.11r/k/v 漫游
+            - **预装插件**：Argon 主题及配置、FileManager、ttyd、WOL、定时重启 (\`autoreboot\`)、PowerOff、\`htop\`、\`ethtool\`、\`openssh-sftp-server\`
+          EOF
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_info.outputs.release_tag }}
           name: ${{ steps.release_info.outputs.release_name }}
+          body_path: release_notes.md
           files: |
             release_assets/*
           token: ${{ secrets.GITHUB_TOKEN }}

@@ -1,27 +1,26 @@
-## AE86Wrt 🎉🎉🎉
+## BigBoss-OpenWrt
 
-```
-固件管理ip：192.168.123.1  
-用户名：root
-密码： 无密码(或password)
-```
+自用 OpenWrt 云编译仓库，基于 GitHub Actions 自动构建 **X86_64（Unraid 主路由）** 与 **红米 AX6（主路由 / 旁路由 AP 双模式）** 固件。
 
-#### 固件下载
+### 固件下载
 
-* 认准自己设备型号，本项目Releases即可 **[下载](https://github.com/BigBossK/openwrt/releases)** 对应固件。
+* 前往本项目 **[Releases 页面](https://github.com/BigBossK/bigboss-openwrt/releases)** 下载对应设备与模式的最新固件（均附带 `.sha256` 校验文件）。
 
-* 基于[Lede](https://github.com/coolsnowwolf/lede)源码，支持：
-```
-X86_64（efi固件）
-Rockchip（R2S/R2C、R3S、R4S、R5S/R5C、R6S/R6C、H28K/H29K、H66K/H68K/H69K、电犀牛R66S/R68S、M5、R76S等）
-小米IPQ807x（AX3600、AX9000、红米AX6）、红米AX6S、斐讯K3 
-```
-* 其中X86-R24.10基于[openwrt-24.10](https://github.com/openwrt/openwrt/tree/openwrt-24.10)源码，体验最新OpenWrt；
-* 基于[hanwckf-mt798x](https://github.com/hanwckf/immortalwrt-mt798x)源码的MT798x系列，闭源无线驱动，信号稳定；[相关uboot](https://github.com/hanwckf/bl-mt798x/releases)；
-```
-360-T7、小米AX3000T-MTK、H3C-NX30Pro、小米WR30U、红米AX6000、Netcore-N60等
-```
-* 固件附带常规实用插件，因设备硬件配置、性能、是否带USB等不一样，所带插件有些微差异。
+### 支持设备与源码
+
+* **X86_64 主路由**（`Build_x86_openwrt.yml`）
+  * 源码：[openwrt/openwrt (`openwrt-25.12`)](https://github.com/openwrt/openwrt/tree/openwrt-25.12)
+  * 镜像格式：`squashfs-combined-efi.img.gz`（UEFI/OVMF，64 MB 内核 + 512 MB RootFS）
+  * 特性：纯 `firewall4` (`nftables`) 架构、内置 Intel I226-V (`kmod-igc`) 等主流有线网卡驱动、`qemu-ga`、`irqbalance`、BBR 与高并发连接追踪调优。
+  * 预装插件：OpenClash（预置 Meta/mihomo 内核与规则库）、AdGuard Home（内置核心）、SmartDNS、ttyd、frpc、nlbwmon、WOL、FileManager、Argon 主题、iStore、QuickStart、Lucky（DDNS/STUN/反代/自动证书）、WireGuard、SQM、Watchcat、Collectd 图表监控、PowerOff 及常用网络排障工具。
+
+* **红米 AX6（ImmortalWrt NSS 版）**（`Build_Ax6_imm.yml`）
+  * 源码：[VIKINGYFY/immortalwrt (`main`)](https://github.com/VIKINGYFY/immortalwrt/tree/main)
+  * 同时输出原厂分区（`-stock-`）与扩容大分区固件，支持在手动触发时选择构建 **主路由 (`main`)** / **旁路由 AP (`bypass`)** 或全部构建。
+  * 特性：高通 IPQ807x + NSS 硬件加速、纯 `firewall4` (`nftables`)、Wi-Fi 6 与 802.11r/k/v 漫游支持。
+
+* **红米 AX6（LEDE NSS 版）**（`Build_ipq807x_ax6.yml`）
+  * 源码：[coolsnowwolf/lede (`master`)](https://github.com/coolsnowwolf/lede/tree/master)
+  * 同样支持 **主路由 (`main`)** 与 **旁路由 AP (`bypass`)** 双模式构建，启用 IPQ807x NSS 硬件加速并移除冲突加速模块。
 
 ![png](./preview.png)
-

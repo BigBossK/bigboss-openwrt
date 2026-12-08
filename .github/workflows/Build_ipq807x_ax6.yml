@@ -1,14 +1,32 @@
 name: Build_ipq807x_ax6
 
-on: 
+on:
   repository_dispatch:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "构建模式 (all=主路由+旁路由, main=仅主路由, bypass=仅旁路由/AP)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - main
+          - bypass
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: Build Redmi AX6 Firmware
+    name: Build AX6-LEDE-${{ matrix.variant.mode }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(inputs.mode == 'main' && '[{"mode":"main","label":"主路由","config_file":"./configs/ARM/ipq/AX6_main.config"}]' || inputs.mode == 'bypass' && '[{"mode":"bypass","label":"旁路由-AP","config_file":"./configs/ARM/ipq/AX6_bypass.config"}]' || '[{"mode":"main","label":"主路由","config_file":"./configs/ARM/ipq/AX6_main.config"},{"mode":"bypass","label":"旁路由-AP","config_file":"./configs/ARM/ipq/AX6_bypass.config"}]') }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@main
@@ -16,7 +34,7 @@ jobs:
       - name: Free disk space
         uses: sbwml/actions@free-disk
         with:
-          build-mount-path: /home/runner/work/AE86Wrt/AE86Wrt
+          build-mount-path: ${{ github.workspace }}
 
       - name: Initialization environment
         env:
@@ -24,21 +42,48 @@ jobs:
         run: |
           sudo timedatectl set-timezone "Asia/Shanghai"
           sudo -E apt-get update -y
-          sudo -E apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools libpython3-dev qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev libfuse-dev python3-setuptools g++ file clang genisoimage llvm libnsl-dev
-          pip install aligo
+          sudo -E apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar file flex g++ \
+            gawk gcc-multilib g++-multilib genisoimage gettext git gperf haveged help2man \
+            intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev \
+            libltdl-dev libmpc-dev libmpfr-dev libncursesw5-dev libnsl-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool llvm lrzsz msmtp nano ninja-build p7zip \
+            p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools \
+            qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip \
+            upx-ucl vim wget xmlto xxd zlib1g-dev
           sudo -E apt-get clean
-          git config --global user.name 'GitHub Actions' && git config --global user.email 'noreply@github.com'
-          df -h
+          git config --global user.name 'GitHub Actions'
+          git config --global user.email 'noreply@github.com'
 
       - name: Clone source code
         env:
           REPO_URL: https://github.com/coolsnowwolf/lede
           REPO_BRANCH: master
         run: |
-          git clone --depth 1 $REPO_URL -b $REPO_BRANCH openwrt
+          git clone --depth 1 "$REPO_URL" -b "$REPO_BRANCH" openwrt
           cd openwrt
+          echo "LEDE_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           cp -f ../diy/lean/lean1.sh ./
           chmod +x ./lean1.sh && ./lean1.sh
+
+      - name: Cache dl directory
+        uses: actions/cache@main
+        with:
+          path: openwrt/dl
+          key: ${{ runner.os }}-ax6-lede-dl-${{ matrix.variant.mode }}-${{ hashFiles(matrix.variant.config_file) }}
+          restore-keys: |
+            ${{ runner.os }}-ax6-lede-dl-${{ matrix.variant.mode }}-
+            ${{ runner.os }}-ax6-lede-dl-
+
+      - name: Cache ccache
+        uses: actions/cache@main
+        with:
+          path: openwrt/.ccache
+          key: ${{ runner.os }}-ax6-lede-ccache-${{ matrix.variant.mode }}-${{ hashFiles(matrix.variant.config_file) }}
+          restore-keys: |
+            ${{ runner.os }}-ax6-lede-ccache-${{ matrix.variant.mode }}-
+            ${{ runner.os }}-ax6-lede-ccache-
 
       - name: Update & Install feeds
         working-directory: ./openwrt
@@ -46,93 +91,138 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           cp -f ../diy/lean/lean2.sh ./
-          chmod +x ./lean2.sh && ./lean2.sh
-          sed -i "s/DISTRIB_DESCRIPTION='*.*'/DISTRIB_DESCRIPTION='Redmi-AX6-$(date +%Y%m%d)'/g" package/lean/default-settings/files/zzz-default-settings
-          sed -i "s/OPENWRT_RELEASE=\"*.*\"/OPENWRT_RELEASE=\"Redmi-AX6-$(date +%Y%m%d) By Nixuanliu\"/g" package/lean/default-settings/files/zzz-default-settings
+          chmod +x ./lean2.sh && ./lean2.sh "${{ matrix.variant.mode }}"
+
+          BUILD_DATE="$(date +%Y%m%d)"
+          ZZZ="package/lean/default-settings/files/zzz-default-settings"
+          if [ -f "$ZZZ" ]; then
+            sed -i "s|DISTRIB_DESCRIPTION='[^']*'|DISTRIB_DESCRIPTION='Redmi-AX6-LEDE-${{ matrix.variant.mode }}-${BUILD_DATE}'|g" "$ZZZ"
+            sed -i "s|OPENWRT_RELEASE=\"[^\"]*\"|OPENWRT_RELEASE=\"Redmi-AX6-LEDE-${{ matrix.variant.mode }}-${BUILD_DATE} By BigBossK\"|g" "$ZZZ"
+          fi
 
       - name: Configuration Customization
         run: |
-          [ -e "./configs/ARM/ipq/AX6.config" ] && mv "./configs/ARM/ipq/AX6.config" openwrt/.config
-          cd openwrt && make defconfig
+          set -e
+          cp -f "${{ matrix.variant.config_file }}" openwrt/.config
+          cd openwrt
+          rm -rf tmp
+          make defconfig
+
+          echo "=== Verifying required AX6-LEDE (${{ matrix.variant.mode }}) options ==="
+          REQUIRED="CONFIG_PACKAGE_luci-theme-argon=y CONFIG_PACKAGE_kmod-qca-nss-ecm=y"
+          if [ "${{ matrix.variant.mode }}" = "main" ]; then
+            REQUIRED="$REQUIRED CONFIG_PACKAGE_luci-app-store=y CONFIG_PACKAGE_luci-app-quickstart=y CONFIG_PACKAGE_quickstart=y CONFIG_PACKAGE_luci-app-lucky=y"
+          fi
+          for pkg in $REQUIRED; do
+            if ! grep -q "^${pkg}$" .config; then
+              echo "ERROR: Required option missing after defconfig: ${pkg}"
+              find logs/package/custom -name "dump.txt" -exec head -n 50 {} + 2>/dev/null || true
+              exit 1
+            fi
+          done
+          echo "All required AX6-LEDE options verified!"
 
       - name: Download package
         working-directory: ./openwrt
         run: |
           make download -j$(nproc)
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
+          CORRUPT=$(find dl -size -1024c)
+          if [ -n "$CORRUPT" ]; then
+            echo "Removing corrupted downloads and retrying:"
+            echo "$CORRUPT"
+            find dl -size -1024c -delete
+            make download -j1
+          fi
 
       - name: Build firmware
         working-directory: ./openwrt
         run: |
-          make -j$(nproc) V=s
+          ccache -M 5G || true
+          make -j$(nproc) || make -j1 V=s
 
       - name: Assemble Artifact
-        id: assemble_artifact
         run: |
-          rm -rf ./AX6_Out
-          mkdir -p ./AX6_Out/
-          cp -a ./openwrt/.config ./AX6_Out/AX6.config
-          
-          getmd5() {
-            md5sum=`md5sum $1`
-            md5=`echo ${md5sum% *}`
-            md5=`echo ${md5:0:10}`
-          }
-          
-          rom=openwrt/bin/targets/qualcommax/ipq807x/openwrt-qualcommax-ipq807x-redmi_ax6-squashfs-sysupgrade.bin
-          getmd5 $rom
-          cp -a $rom ./AX6_Out/Redmi-AX6-sysupgrade-$(date +%Y%m%d)_${md5}.bin
-          
-          rom=openwrt/bin/targets/qualcommax/ipq807x/openwrt-qualcommax-ipq807x-redmi_ax6-squashfs-factory.ubi
-          getmd5 $rom
-          cp -a $rom ./AX6_Out/Redmi-AX6-factory-$(date +%Y%m%d)_${md5}.ubi
+          set -e
+          OUT_DIR="./AX6_LEDE_Out_${{ matrix.variant.mode }}"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          cp -a ./openwrt/.config "${OUT_DIR}/AX6_lede_${{ matrix.variant.mode }}.config"
+
+          BUILD_DATE="$(date +%Y%m%d)"
+          TARGET_DIR="openwrt/bin/targets/qualcommax/ipq807x"
+          MODE="${{ matrix.variant.mode }}"
+
+          for kind in squashfs-sysupgrade.bin squashfs-factory.ubi; do
+            rom="${TARGET_DIR}/openwrt-qualcommax-ipq807x-redmi_ax6-${kind}"
+            if [ -f "$rom" ]; then
+              md5=$(md5sum "$rom" | awk '{print substr($1,1,10)}')
+              ext="${kind##*.}"
+              stage="${kind#squashfs-}"
+              stage="${stage%.*}"
+              cp -a "$rom" "${OUT_DIR}/Redmi-AX6-LEDE-${MODE}-${stage}-${BUILD_DATE}_${md5}.${ext}"
+            fi
+          done
+
+          (cd "$OUT_DIR" && sha256sum Redmi-AX6-LEDE-* > "AX6-LEDE-${MODE}-${BUILD_DATE}.sha256")
 
       - name: Upload Firmwares
         uses: actions/upload-artifact@main
         with:
-          name: AX6-Firmware
-          path: AX6_Out/Redmi-AX6*
+          name: AX6-LEDE-Firmware-${{ matrix.variant.mode }}
+          path: |
+            AX6_LEDE_Out_${{ matrix.variant.mode }}/Redmi-AX6-LEDE-*
+            AX6_LEDE_Out_${{ matrix.variant.mode }}/*.sha256
 
-      - name: Upload config
+      - name: Upload Config
         uses: actions/upload-artifact@main
         with:
-          name: AX6-config
-          path: AX6_Out/AX6.config
-
-      - name: Upload Packages
-        uses: actions/upload-artifact@main
-        with:
-          name: AX6-Packages
-          path: openwrt/bin/packages
+          name: AX6-LEDE-Config-${{ matrix.variant.mode }}
+          path: AX6_LEDE_Out_${{ matrix.variant.mode }}/*.config
 
   create_release:
     name: Create Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - name: Download firmware artifacts
+        uses: actions/download-artifact@main
         with:
-          path: downloaded_artifacts
-
-      - name: Prepare release assets
-        run: |
-          mkdir -p release_assets
-          find downloaded_artifacts \( -name "*.bin" -o -name "*.ubi" \) -exec cp {} release_assets \;
+          pattern: AX6-LEDE-Firmware-*
+          merge-multiple: true
+          path: release_assets
 
       - name: Generate release info
         id: release_info
         run: |
-          echo "release_tag=$(date +%Y%m%d%H%M%S)" >> $GITHUB_OUTPUT
-          echo "release_name=LEDE-小米IPQ807x内核-$(date +%Y%m%d)" >> $GITHUB_OUTPUT
+          BUILD_DATE="$(date +%Y%m%d)"
+          echo "release_tag=ax6-lede-$(date +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+          echo "release_name=LEDE-红米AX6(主路由+旁路由)-${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          cat > release_notes.md <<EOF
+          ### LEDE 红米 AX6 (IPQ807x + NSS) 固件 (${BUILD_DATE})
+
+          #### 源码与架构信息
+          - **固件源码**：[coolsnowwolf/lede (\`master\`)](https://github.com/coolsnowwolf/lede/tree/master)
+          - **硬件平台**：高通 IPQ807x + NSS 硬件加速（已禁用与 NSS ECM 冲突的 TurboACC）+ Wi-Fi 6 (\`wpad-openssl\`，支持 802.11r/k/v 漫游) + \`irqbalance\`
+          - **底层特性**：默认全简体中文界面与 Argon 主题，附带 \`.sha256\` 校验文件
+
+          #### 预装插件清单
+          - **主路由版 (\`main\`)**：
+            - **网络与穿透**：PPPoE / IPv6、UPnP、Lucky（DDNS / STUN / 反代 / 自动证书）、WireGuard、frpc
+            - **流控与守护**：SQM（CAKE 智能流控）、Watchcat（断网自动重拨）、定时重启 (\`autoreboot\`)
+            - **管理与工具**：iStore、QuickStart、Argon 主题及配置、FileTransfer、ttyd、nlbwmon、WOL、PowerOff、\`htop\`、\`ethtool\`
+          - **旁路由 / 无线 AP 版 (\`bypass\`)**：
+            - 极致轻量定位，保留满血 NSS Wi-Fi 6 与 802.11r/k/v 漫游
+            - **预装插件**：Argon 主题及配置、FileTransfer、ttyd、WOL、定时重启 (\`autoreboot\`)、PowerOff、\`htop\`、\`ethtool\`
+          EOF
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_info.outputs.release_tag }}
           name: ${{ steps.release_info.outputs.release_name }}
+          body_path: release_notes.md
           files: |
             release_assets/*
           token: ${{ secrets.GITHUB_TOKEN }}
-
