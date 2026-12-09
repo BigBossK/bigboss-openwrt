@@ -114,7 +114,6 @@ jobs:
           CONFIG_LUCI_LANG_zh_Hans=y \
           CONFIG_PACKAGE_luci-i18n-base-zh-cn=y \
           CONFIG_PACKAGE_luci-app-openclash=y \
-          CONFIG_PACKAGE_adguardhome=y \
           CONFIG_PACKAGE_luci-app-adguardhome=y \
           CONFIG_PACKAGE_luci-app-smartdns=y \
           CONFIG_PACKAGE_luci-app-store=y \
@@ -130,7 +129,11 @@ jobs:
             exit 1
           fi
         done
-        echo "All required packages & zh-cn verified!"
+        if [ ! -x files/usr/bin/AdGuardHome ]; then
+          echo "ERROR: Pre-downloaded AdGuardHome binary missing at files/usr/bin/AdGuardHome"
+          exit 1
+        fi
+        echo "All required packages, AdGuardHome binary & zh-cn verified!"
 
     - name: Download package
       working-directory: ./openwrt
