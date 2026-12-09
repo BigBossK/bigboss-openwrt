@@ -107,18 +107,19 @@ exit 0
 EOF
 chmod +x files/etc/uci-defaults/99-custom-mainrouter
 
-# 6. 预置 OpenClash Meta (mihomo) 内核与 GeoIP/GeoSite 规则库
+# 6. 预置 OpenClash Meta (mihomo) 内核与 GeoIP/GeoSite 规则库（通过重定向获取最新版本号，避免 api.github.com 限流）
 mkdir -p files/etc/openclash/core
-MIHOMO_RELEASE=$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest || true)
-MIHOMO_URL=$(echo "$MIHOMO_RELEASE" | grep -oE 'https://[^"]+mihomo-linux-amd64-v3-v[0-9.]+\.gz' | head -1)
-[ -z "$MIHOMO_URL" ] && MIHOMO_URL=$(echo "$MIHOMO_RELEASE" | grep -oE 'https://[^"]+mihomo-linux-amd64-compatible-v[0-9.]+\.gz' | head -1)
-if [ -n "$MIHOMO_URL" ]; then
-    echo "Pre-downloading OpenClash Meta core: $MIHOMO_URL"
-    if curl -fsSL "$MIHOMO_URL" | gunzip > files/etc/openclash/core/clash_meta; then
-        chmod +x files/etc/openclash/core/clash_meta
-    else
+MIHOMO_TAG=$(curl -fsSI https://github.com/MetaCubeX/mihomo/releases/latest | grep -i '^location:' | sed -E 's|.*/tag/([^[:space:]\r]+).*|\1|' | tr -d '\r' || true)
+if [ -n "$MIHOMO_TAG" ]; then
+    for variant in amd64-v3 amd64-compatible; do
+        MIHOMO_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_TAG}/mihomo-linux-${variant}-${MIHOMO_TAG}.gz"
+        echo "Pre-downloading OpenClash Meta core: $MIHOMO_URL"
+        if curl -fsSL "$MIHOMO_URL" | gunzip > files/etc/openclash/core/clash_meta; then
+            chmod +x files/etc/openclash/core/clash_meta
+            break
+        fi
         rm -f files/etc/openclash/core/clash_meta
-    fi
+    done
 fi
 
 curl -fsSL -o files/etc/openclash/Country.mmdb \
@@ -128,15 +129,13 @@ curl -fsSL -o files/etc/openclash/GeoIP.dat \
 curl -fsSL -o files/etc/openclash/GeoSite.dat \
     https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat || true
 
-# 7. 预置 AdGuard Home 官方 amd64 静态二进制核心（跳过耗时的源码编译与 Go 1.27 工具链）
+# 7. 预置 AdGuard Home 官方 amd64 静态二进制核心（直链下载最新正式版，不走 API 限流，免 Go 1.27 源码编译）
 mkdir -p files/usr/bin
-AGH_URL=$(curl -fsSL https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest | grep -oE 'https://[^"]+AdGuardHome_linux_amd64\.tar\.gz' | head -1 || true)
-if [ -n "$AGH_URL" ]; then
-    echo "Pre-downloading AdGuard Home core: $AGH_URL"
-    rm -rf /tmp/agh_core && mkdir -p /tmp/agh_core
-    if curl -fsSL "$AGH_URL" | tar -xz -C /tmp/agh_core && [ -f /tmp/agh_core/AdGuardHome/AdGuardHome ]; then
-        cp -f /tmp/agh_core/AdGuardHome/AdGuardHome files/usr/bin/AdGuardHome
-        chmod +x files/usr/bin/AdGuardHome
-    fi
-    rm -rf /tmp/agh_core
+AGH_URL="https://github.com/AdguardTeam/AdGuardHome/releases/latest/download/AdGuardHome_linux_amd64.tar.gz"
+echo "Pre-downloading AdGuard Home core: $AGH_URL"
+rm -rf /tmp/agh_core && mkdir -p /tmp/agh_core
+if curl -fsSL "$AGH_URL" | tar -xz -C /tmp/agh_core && [ -f /tmp/agh_core/AdGuardHome/AdGuardHome ]; then
+    cp -f /tmp/agh_core/AdGuardHome/AdGuardHome files/usr/bin/AdGuardHome
+    chmod +x files/usr/bin/AdGuardHome
 fi
+rm -rf /tmp/agh_core
