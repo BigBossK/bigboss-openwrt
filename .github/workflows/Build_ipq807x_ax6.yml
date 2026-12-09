@@ -72,10 +72,10 @@ jobs:
         uses: actions/cache@main
         with:
           path: openwrt/dl
-          key: ${{ runner.os }}-ax6-lede-dl-${{ matrix.variant.mode }}-${{ hashFiles(matrix.variant.config_file) }}
+          key: ${{ runner.os }}-ax6-lede-dl-v2-${{ matrix.variant.mode }}-${{ hashFiles(matrix.variant.config_file) }}
           restore-keys: |
-            ${{ runner.os }}-ax6-lede-dl-${{ matrix.variant.mode }}-
-            ${{ runner.os }}-ax6-lede-dl-
+            ${{ runner.os }}-ax6-lede-dl-v2-${{ matrix.variant.mode }}-
+            ${{ runner.os }}-ax6-lede-dl-v2-
 
       - name: Cache ccache
         uses: actions/cache@main
@@ -136,11 +136,11 @@ jobs:
         working-directory: ./openwrt
         run: |
           make download -j$(nproc)
-          CORRUPT=$(find dl -size -1024c)
+          CORRUPT=$(find dl -maxdepth 1 -type f -size -1024c)
           if [ -n "$CORRUPT" ]; then
             echo "Removing corrupted downloads and retrying:"
             echo "$CORRUPT"
-            find dl -size -1024c -delete
+            find dl -maxdepth 1 -type f -size -1024c -delete
             make download -j1
           fi
 
@@ -155,9 +155,9 @@ jobs:
             find staging_dir/host/stamp -name ".tools_compile_*" -exec touch {} + 2>/dev/null || true
             find staging_dir/toolchain-*/stamp -name ".toolchain_compile*" -exec touch {} + 2>/dev/null || true
           fi
-          ccache -M 5G || true
+          CCACHE_DIR="$PWD/.ccache" ccache -M 5G || true
           make -j$(nproc) || make -j$(nproc) || make -j1 V=s
-          ccache -s || true
+          CCACHE_DIR="$PWD/.ccache" ccache -s || true
 
       - name: Assemble Artifact
         run: |
