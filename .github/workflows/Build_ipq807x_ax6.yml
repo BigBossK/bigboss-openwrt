@@ -64,6 +64,7 @@ jobs:
           git clone --depth 1 "$REPO_URL" -b "$REPO_BRANCH" openwrt
           cd openwrt
           echo "LEDE_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_KEY=$(git rev-parse HEAD:tools | cut -c1-12)-$(git rev-parse HEAD:toolchain | cut -c1-12)" >> "$GITHUB_ENV"
           cp -f ../diy/lean/lean1.sh ./
           chmod +x ./lean1.sh && ./lean1.sh
 
@@ -84,6 +85,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-ax6-lede-ccache-${{ matrix.variant.mode }}-
             ${{ runner.os }}-ax6-lede-ccache-
+
+      - name: Cache toolchain
+        id: cache-toolchain
+        uses: actions/cache@main
+        with:
+          path: |
+            openwrt/staging_dir/host
+            openwrt/staging_dir/toolchain-*
+          key: ${{ runner.os }}-ax6-lede-toolchain-${{ env.TOOLCHAIN_KEY }}
 
       - name: Update & Install feeds
         working-directory: ./openwrt
@@ -137,8 +147,17 @@ jobs:
       - name: Build firmware
         working-directory: ./openwrt
         run: |
+          if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ]; then
+            echo "Toolchain cache hit! Refreshing stamp timestamps to skip tools & toolchain rebuild..."
+            find staging_dir/host/stamp staging_dir/toolchain-*/stamp -type f -exec touch {} + 2>/dev/null || true
+            touch staging_dir/host/.prepared staging_dir/host/.prereq-build staging_dir/toolchain-*/info.mk 2>/dev/null || true
+            sleep 1
+            find staging_dir/host/stamp -name ".tools_compile_*" -exec touch {} + 2>/dev/null || true
+            find staging_dir/toolchain-*/stamp -name ".toolchain_compile*" -exec touch {} + 2>/dev/null || true
+          fi
           ccache -M 5G || true
-          make -j$(nproc) || make -j1 V=s
+          make -j$(nproc) || make -j$(nproc) || make -j1 V=s
+          ccache -s || true
 
       - name: Assemble Artifact
         run: |

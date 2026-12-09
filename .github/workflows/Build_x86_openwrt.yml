@@ -3,6 +3,9 @@ name: Build_x86_openwrt
 on:
   repository_dispatch:
   workflow_dispatch:
+  schedule:
+    # 每 5 天（31 天大月跨月最多 6 天）于北京时间 04:15 (UTC 20:15) 自动编译，稳保 7 天缓存不过期
+    - cron: '15 20 1,6,11,16,21,26 * *'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -57,6 +60,7 @@ jobs:
         git clone --depth 1 ${{ matrix.config.repo_url }} -b ${{ matrix.config.repo_branch }} openwrt
         cd openwrt
         echo "OPENWRT_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+        echo "TOOLCHAIN_KEY=$(git rev-parse HEAD:tools | cut -c1-12)-$(git rev-parse HEAD:toolchain | cut -c1-12)" >> "$GITHUB_ENV"
         cp -f ../diy/${{ matrix.config.diy_script }}/${{ matrix.config.diy_script }}1.sh ./
         chmod +x ./${{ matrix.config.diy_script }}1.sh && ./${{ matrix.config.diy_script }}1.sh
 
@@ -75,6 +79,15 @@ jobs:
         key: ${{ runner.os }}-ccache-${{ matrix.config.file_name }}-${{ hashFiles(matrix.config.config_file) }}
         restore-keys: |
           ${{ runner.os }}-ccache-${{ matrix.config.file_name }}-
+
+    - name: Cache toolchain
+      id: cache-toolchain
+      uses: actions/cache@main
+      with:
+        path: |
+          openwrt/staging_dir/host
+          openwrt/staging_dir/toolchain-*
+        key: ${{ runner.os }}-toolchain-${{ matrix.config.file_name }}-${{ env.TOOLCHAIN_KEY }}
 
     - name: Update & Install feeds
       working-directory: ./openwrt
@@ -134,8 +147,17 @@ jobs:
     - name: Build firmware
       working-directory: ./openwrt
       run: |
+        if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ]; then
+          echo "Toolchain cache hit! Refreshing stamp timestamps to skip tools & toolchain rebuild..."
+          find staging_dir/host/stamp staging_dir/toolchain-*/stamp -type f -exec touch {} + 2>/dev/null || true
+          touch staging_dir/host/.prepared staging_dir/host/.prereq-build staging_dir/toolchain-*/info.mk 2>/dev/null || true
+          sleep 1
+          find staging_dir/host/stamp -name ".tools_compile_*" -exec touch {} + 2>/dev/null || true
+          find staging_dir/toolchain-*/stamp -name ".toolchain_compile*" -exec touch {} + 2>/dev/null || true
+        fi
         ccache -M 5G || true
-        make -j$(nproc) || make -j1 V=s
+        make -j$(nproc) || make -j$(nproc) || make -j1 V=s
+        ccache -s || true
 
     - name: Package artifacts
       run: |
