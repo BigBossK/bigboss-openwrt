@@ -15,6 +15,7 @@ fi
 mkdir -p package/custom
 rm -rf feeds/luci/themes/luci-theme-argon package/feeds/luci/luci-theme-argon
 rm -rf feeds/luci/applications/luci-app-argon-config package/feeds/luci/luci-app-argon-config
+rm -rf feeds/luci/applications/luci-app-adguardhome package/feeds/luci/luci-app-adguardhome
 
 git clone --depth 1 -b master https://github.com/jerrykuku/luci-theme-argon.git package/custom/luci-theme-argon
 git clone --depth 1 -b master https://github.com/jerrykuku/luci-app-argon-config.git package/custom/luci-app-argon-config
@@ -126,3 +127,16 @@ curl -fsSL -o files/etc/openclash/GeoIP.dat \
     https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat || true
 curl -fsSL -o files/etc/openclash/GeoSite.dat \
     https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat || true
+
+# 7. 预置 AdGuard Home 官方 amd64 静态二进制核心（跳过耗时的源码编译与 Go 1.27 工具链）
+mkdir -p files/usr/bin
+AGH_URL=$(curl -fsSL https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest | grep -oE 'https://[^"]+AdGuardHome_linux_amd64\.tar\.gz' | head -1 || true)
+if [ -n "$AGH_URL" ]; then
+    echo "Pre-downloading AdGuard Home core: $AGH_URL"
+    rm -rf /tmp/agh_core && mkdir -p /tmp/agh_core
+    if curl -fsSL "$AGH_URL" | tar -xz -C /tmp/agh_core && [ -f /tmp/agh_core/AdGuardHome/AdGuardHome ]; then
+        cp -f /tmp/agh_core/AdGuardHome/AdGuardHome files/usr/bin/AdGuardHome
+        chmod +x files/usr/bin/AdGuardHome
+    fi
+    rm -rf /tmp/agh_core
+fi
